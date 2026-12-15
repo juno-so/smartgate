@@ -24,8 +24,9 @@ st.caption("Venue model: Team-authored zoning abstraction (Stade Al Madina, Raba
 st.sidebar.header("Control Room Settings")
 data_source = st.sidebar.radio("Telemetry Source", ["Live API (localhost:8000)", "Offline Fallback Sliders"], index=0)
 routing_mode = st.sidebar.radio("Routing Engine Mode", ["DYNAMIC (SmartGate)", "STATIC (Baseline)"], index=0)
+auto_refresh = st.sidebar.checkbox("Live Auto-Refresh (every 5s)", value=True)
 
-if st.sidebar.button("Refresh Live State"):
+if st.sidebar.button("Refresh Now"):
     st.rerun()
 
 now_ts = int(time.time())
@@ -76,7 +77,7 @@ for a in alerts:
 
 st.divider()
 
-# --- Main Split: Ops State vs Fan Ticket Routing ---
+# --- Main Split: Ops State + Chart vs Fan Ticket Routing ---
 col_ops, col_fan = st.columns([3, 2])
 
 with col_ops:
@@ -98,7 +99,12 @@ with col_ops:
             "Status": lg.get("status", "unknown"),
             "Age (s)": age if age is not None else "—",
         })
-    st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+    df_gates = pd.DataFrame(rows)
+    st.dataframe(df_gates, use_container_width=True, hide_index=True)
+
+    st.subheader("Live Wait Time Comparison (Seconds)")
+    chart_df = df_gates[df_gates["Cluster"] == "N"][["Gate", "Wait (s)", "Queue"]].set_index("Gate")
+    st.bar_chart(chart_df)
 
 with col_fan:
     st.subheader("Fan Ticket Routing Preview")
@@ -124,7 +130,12 @@ with col_fan:
     else:
         st.error(f"**HOLD:** {res.get('reason', 'unknown error')}")
 
-with st.expander("Zoning & Segregation Schematic (docs/the stadium design.html)", expanded=False):
+with st.expander("Zoning & Segregation Schematic (docs/the stadium design.html)", expanded=True):
     html_file = ROOT / "docs" / "the stadium design.html"
     if html_file.exists():
         components.html(html_file.read_text(encoding="utf-8"), height=620, scrolling=True)
+
+# Auto-refresh loop matching the 5-second MQTT telemetry cadence
+if auto_refresh and backend_ok:
+    time.sleep(5)
+    st.rerun()
