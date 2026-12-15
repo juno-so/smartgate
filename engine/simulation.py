@@ -2,34 +2,36 @@ import random
 from collections import deque
 import numpy as np
 import pandas as pd
-from baseline import load_venue, route_static
+from baseline import load_venue, route_static, route_static_greedy
 from router import RouterConfig, route_dynamic
 
 
-def generate_arrival_trace(total_fans: int = 6000, duration_min: int = 120, seed: int = 42) -> list[dict]:
-    """Generates a realistic pre-kickoff arrival wave (heaviest in final 45 min)."""
+def generate_arrival_trace(total_fans: int = 18000, duration_min: int = 120, venue: dict | None = None, seed: int = 42) -> list[dict]:
+    """Generates a realistic pre-kickoff arrival wave with valid section/row pairs."""
+    venue = venue or load_venue()
     rng = random.Random(seed)
-    sections = ["section_101", "section_102", "section_103"]
+    n_sections = venue["clusters"]["N"]["sections"]
+    sec_names = list(n_sections.keys())
     arrivals = []
 
     for fan_id in range(total_fans):
-        # Triangular distribution peaking near minute 95 (25 min before kickoff)
         t_min = rng.triangular(0, duration_min, duration_min * 0.80)
+        sec = rng.choice(sec_names)
+        r_min, r_max = n_sections[sec]["rows"]
         arrivals.append({
             "fan_id": fan_id,
             "arrival_s": int(t_min * 60),
-            "section": rng.choice(sections),
-            "row": rng.randint(1, 60),
-            "accessible": rng.random() < 0.05,  # 5% reduced mobility
-            "complies": rng.random() < 0.75,    # 75% compliance rate (Assumption A4)
+            "section": sec,
+            "row": rng.randint(r_min, r_max),
+            "accessible": rng.random() < 0.05,
         })
 
     arrivals.sort(key=lambda x: x["arrival_s"])
     return arrivals
 
 
-def run_policy(mode: str, arrivals: list[dict], venue: dict, seed: int = 42) -> dict:
-    """Simulates second-by-second queue progression for Cluster N under STATIC or DYNAMIC routing."""
+def run_policy(mode: str, arrivals: list[dict], venue: dict, compliance: float = 0.75, seed: int = 42) -> dict:
+    """Simulates second-by-second queue progression for Cluster N."""
     rng = random.Random(seed)
     n_gates = {g["gate_id"]: g for g in venue["gates"] if g["cluster"] == "N"}
     queues = {gid: deque() for gid in n_gates}
@@ -43,14 +45,12 @@ def run_policy(mode: str, arrivals: list[dict], venue: dict, seed: int = 42) -> 
 
     idx = 0
     total_fans = len(arrivals)
-    max_time_s = 150 * 60  # 120m arrival window + 30m drain buffer
-    dt = 5  # 5-second simulation step matching telemetry cadence
+    max_time_s = 150 * 60
+    dt = 5
 
     for t in range(0, max_time_s, dt):
-        # 1. Build live gate state snapshot
         live_gates = {}
         for gid, g in n_gates.items():
-            # Purge assignments older than 5 minutes (300 s)
             while recent_assignments[gid] and (t - recent_assignments[gid][0]) > 300:
                 recent_assignments[gid].popleft()
 
@@ -66,28 +66,29 @@ def run_policy(mode: str, arrivals: list[dict], venue: dict, seed: int = 42) -> 
                 "last_seen": t,
             }
 
-        # 2. Route arriving fans in [t, t + dt)
         while idx < total_fans and arrivals[idx]["arrival_s"] < t + dt:
             fan = arrivals[idx]
             idx += 1
 
-            static_choice = route_static(fan, venue)["recommended_gate"]
+            printed_gate = route_static(fan, venue)["recommended_gate"]
             if mode == "DYNAMIC":
                 dyn_res = route_dynamic(fan, venue, live_gates, now_ts=t, config=RouterConfig(), rng=rng)
-                rec_gate = dyn_res.get("recommended_gate", static_choice)
-                # Respect compliance rate p=0.75 (accessible fans always follow step-free gate)
-                chosen_gate = rec_gate if (fan["complies"] or fan["accessible"]) else static_choice
+                rec_gate = dyn_res.get("recommended_gate", printed_gate)
+                complies = rng.random() < compliance
+                chosen_gate = rec_gate if (complies or fan["accessible"]) else printed_gate
+                walk_efforts.append(dyn_res.get("walk_effort_w", n_gates[chosen_gate]["effective_weight_w"]))
+            elif mode == "STATIC_GREEDY":
+                chosen_gate = route_static_greedy(fan, venue)["recommended_gate"]
+                walk_efforts.append(n_gates[chosen_gate]["effective_weight_w"])
             else:
-                chosen_gate = static_choice
+                chosen_gate = printed_gate
+                walk_efforts.append(n_gates[chosen_gate]["effective_weight_w"])
 
             queues[chosen_gate].append(fan["arrival_s"])
             recent_assignments[chosen_gate].append(t)
-            walk_efforts.append(n_gates[chosen_gate]["effective_weight_w"])
 
-        # 3. Process turnstile departures over dt seconds
         for gid, g in n_gates.items():
             nom_rate_per_sec = (g["lanes"] * g["nominal_rate_per_lane_min"]) / 60.0
-            # Add slight realistic throughput jitter (+/- 10%)
             actual_rate = nom_rate_per_sec * rng.uniform(0.90, 1.10)
             service_carry[gid] += actual_rate * dt
             served = int(service_carry[gid])
@@ -99,33 +100,68 @@ def run_policy(mode: str, arrivals: list[dict], venue: dict, seed: int = 42) -> 
 
             peak_queues[gid] = max(peak_queues[gid], len(queues[gid]))
 
-        # Record queue imbalance during peak window (min 45 to 115)
         if 45 * 60 <= t <= 115 * 60:
             q_vals = [len(queues[gid]) for gid in n_gates]
             if np.mean(q_vals) > 5:
                 imbalance_samples.append(float(np.std(q_vals) / np.mean(q_vals)))
 
+    unserved = sum(len(q) for q in queues.values())
     return {
-        "Mode": mode,
-        "Mean Wait (s)": round(float(np.mean(wait_times)), 1),
-        "P95 Wait (s)": round(float(np.percentile(wait_times, 95)), 1),
-        "Max Wait (s)": round(float(np.max(wait_times)), 1),
-        "Peak Single Queue (people)": max(peak_queues.values()),
-        "Queue Imbalance (CV)": round(float(np.mean(imbalance_samples)), 3),
-        "Mean Walk Effort (w)": round(float(np.mean(walk_efforts)), 1),
+        "Policy": mode,
+        "Mean Wait (s)": round(float(np.mean(wait_times)), 1) if wait_times else 0.0,
+        "P95 Wait (s)": round(float(np.percentile(wait_times, 95)), 1) if wait_times else 0.0,
+        "Max Wait (s)": round(float(np.max(wait_times)), 1) if wait_times else 0.0,
+        "Peak Queue": max(peak_queues.values()),
+        "Imbalance (CV)": round(float(np.mean(imbalance_samples)), 3) if imbalance_samples else 0.0,
+        "Mean Effort (w)": round(float(np.mean(walk_efforts)), 1),
+        "Unserved": unserved,
     }
 
 
 if __name__ == "__main__":
     venue = load_venue()
-    trace = generate_arrival_trace(total_fans=6000, duration_min=120, seed=42)
 
-    res_static = run_policy("STATIC", trace, venue, seed=42)
-    res_dynamic = run_policy("DYNAMIC", trace, venue, seed=42)
+    # 1. Headline Benchmark (18,000 fans in Cluster N)
+    trace_18k = generate_arrival_trace(total_fans=18000, duration_min=120, venue=venue, seed=42)
+    r_greedy = run_policy("STATIC_GREEDY", trace_18k, venue, seed=42)
+    r_fair = run_policy("STATIC_PRINTED", trace_18k, venue, seed=42)
+    r_dyn = run_policy("DYNAMIC", trace_18k, venue, compliance=0.75, seed=42)
 
-    df = pd.DataFrame([res_static, res_dynamic])
-    print("\n=== SMARTGATE AL MADINA — CLUSTER N INGRESS BENCHMARK (6,000 FANS) ===")
-    print(df.to_string(index=False))
+    print("\n=== 1. HEADLINE BENCHMARK: CLUSTER N (18,000 FANS, 75% COMPLIANCE) ===")
+    print(pd.DataFrame([r_greedy, r_fair, r_dyn]).to_string(index=False))
+    red_fair = (1.0 - r_dyn["Mean Wait (s)"] / max(r_fair["Mean Wait (s)"], 0.1)) * 100
+    print(f"\nHeadline Result vs. Fair Printed-Ticket Baseline: Mean wait reduced by {red_fair:.1f}%")
 
-    reduction = (1.0 - res_dynamic["Mean Wait (s)"] / res_static["Mean Wait (s)"]) * 100
-    print(f"\nHeadline Result: Mean wait time reduced by {reduction:.1f}% under Dynamic SmartGate routing.")
+    # 2. Demand Load Sweep (6,000 -> 30,000 fans)
+    print("\n=== 2. DEMAND LOAD SWEEP (FAIR STATIC VS. DYNAMIC) ===")
+    sweep_rows = []
+    for n_fans in (6000, 12000, 18000, 24000, 30000):
+        tr = generate_arrival_trace(total_fans=n_fans, duration_min=120, venue=venue, seed=42)
+        st_res = run_policy("STATIC_PRINTED", tr, venue, seed=42)
+        dy_res = run_policy("DYNAMIC", tr, venue, compliance=0.75, seed=42)
+        red = ((1.0 - dy_res["Mean Wait (s)"] / st_res["Mean Wait (s)"]) * 100) if st_res["Mean Wait (s)"] > 0 else 0.0
+        sweep_rows.append({
+            "Fans": n_fans,
+            "Static Mean (s)": st_res["Mean Wait (s)"],
+            "Dynamic Mean (s)": dy_res["Mean Wait (s)"],
+            "Wait Reduction": f"{red:.1f}%",
+            "Static P95 (s)": st_res["P95 Wait (s)"],
+            "Dynamic P95 (s)": dy_res["P95 Wait (s)"],
+            "Static Unserved": st_res["Unserved"],
+            "Dynamic Unserved": dy_res["Unserved"],
+        })
+    print(pd.DataFrame(sweep_rows).to_string(index=False))
+
+    # 3. Compliance Sensitivity Sweep at 18,000 fans
+    print("\n=== 3. FAN COMPLIANCE SENSITIVITY (18,000 FANS) ===")
+    comp_rows = []
+    for p in (0.30, 0.50, 0.75, 1.00):
+        dy_res = run_policy("DYNAMIC", trace_18k, venue, compliance=p, seed=42)
+        comp_rows.append({
+            "Compliance": f"{int(p*100)}%",
+            "Mean Wait (s)": dy_res["Mean Wait (s)"],
+            "P95 Wait (s)": dy_res["P95 Wait (s)"],
+            "Imbalance (CV)": dy_res["Imbalance (CV)"],
+            "Mean Effort (w)": dy_res["Mean Effort (w)"],
+        })
+    print(pd.DataFrame(comp_rows).to_string(index=False))

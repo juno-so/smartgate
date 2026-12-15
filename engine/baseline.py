@@ -4,48 +4,80 @@ from pathlib import Path
 DEFAULT_VENUE_PATH = Path(__file__).resolve().parent.parent / "shared" / "venue_model.json"
 
 
-def load_venue(path: Path = DEFAULT_VENUE_PATH) -> dict:
+def load_venue(path: Path | str = DEFAULT_VENUE_PATH) -> dict:
     with open(path, "r", encoding="utf-8") as f:
         return json.load(f)
 
 
-def route_static(ticket: dict, venue: dict) -> dict:
-    """Control baseline: picks the eligible gate with lowest static effort w, blind to live queues."""
-    section_id = ticket.get("section")
-    section_meta = next((s for s in venue["sections"] if s["section_id"] == section_id), None)
-    if not section_meta:
-        return {"status": "error", "reason": f"unknown_section: {section_id}"}
+def resolve_section(section_id: str, venue: dict) -> tuple[str, dict] | None:
+    for cluster_id, cdata in venue["clusters"].items():
+        if section_id in cdata["sections"]:
+            return cluster_id, cdata["sections"][section_id]
+    return None
 
-    cluster = section_meta["cluster"]
-    accessible_req = bool(ticket.get("accessible", False))
 
-    eligible = [
+def eligible_gates(ticket: dict, venue: dict) -> tuple[str | None, dict | None, list[dict]]:
+    sec_info = resolve_section(ticket["section"], venue)
+    if not sec_info:
+        return None, None, []
+    cluster_id, sec_meta = sec_info
+    require_acc = bool(ticket.get("accessible", False))
+
+    matches = [
         g for g in venue["gates"]
-        if g["cluster"] == cluster
-        and section_id in g["serves"]
-        and (not accessible_req or (g["accessible"] and g["elevation_gain_m"] == 0))
+        if g["cluster"] == cluster_id
+        and ticket["section"] in g["serves"]
+        and (not require_acc or g["accessible"])
     ]
+    return cluster_id, sec_meta, matches
 
-    if not eligible:
-        return {
-            "status": "hold",
-            "reason": "no_safe_eligible_gate — steward assistance required",
-            "alert_ops": True,
-        }
 
-    chosen = min(eligible, key=lambda g: g["effective_weight_w"])
-    walk_note = (
-        "Step-free lower level access"
-        if chosen["elevation_gain_m"] == 0
-        else f"Upper tier — +{chosen['elevation_gain_m']} m climb"
-    )
+def route_static(ticket: dict, venue: dict) -> dict:
+    """Fair static baseline: printed section-to-gate assignment (with step-free override)."""
+    cluster_id, sec_meta, matches = eligible_gates(ticket, venue)
+    if not cluster_id or not sec_meta:
+        return {"status": "error", "reason": f"Unknown section: {ticket.get('section')}"}
+    if not matches:
+        return {"status": "hold", "reason": "No accessible gate available in cluster"}
+
+    default_gid = sec_meta.get("default_gate")
+    chosen = next((g for g in matches if g["gate_id"] == default_gid), None)
+    if chosen is None:
+        # Wheelchair user in upper section overrides printed upper gate to step-free gate
+        chosen = min(matches, key=lambda g: g["effective_weight_w"])
 
     return {
         "status": "routed",
-        "ticket": {"section": section_id, "row": ticket.get("row"), "accessible": accessible_req},
+        "mode": "static_printed_ticket",
+        "cluster": cluster_id,
+        "section": ticket["section"],
+        "row": ticket.get("row", 1),
         "recommended_gate": chosen["gate_id"],
         "gate_label": chosen["label"],
         "walk_effort_w": chosen["effective_weight_w"],
-        "walk_note": walk_note,
-        "reason": "Static baseline: lowest walking effort w (ignores live queue)",
+        "walk_note": chosen["walk_note"],
+        "reason": f"Static printed-ticket gate for {ticket['section']}",
+    }
+
+
+def route_static_greedy(ticket: dict, venue: dict) -> dict:
+    """Degenerate static baseline: picks lowest static effort w regardless of section."""
+    cluster_id, sec_meta, matches = eligible_gates(ticket, venue)
+    if not cluster_id or not sec_meta:
+        return {"status": "error", "reason": f"Unknown section: {ticket.get('section')}"}
+    if not matches:
+        return {"status": "hold", "reason": "No accessible gate available in cluster"}
+
+    chosen = min(matches, key=lambda g: g["effective_weight_w"])
+    return {
+        "status": "routed",
+        "mode": "static_greedy_nearest",
+        "cluster": cluster_id,
+        "section": ticket["section"],
+        "row": ticket.get("row", 1),
+        "recommended_gate": chosen["gate_id"],
+        "gate_label": chosen["label"],
+        "walk_effort_w": chosen["effective_weight_w"],
+        "walk_note": chosen["walk_note"],
+        "reason": "Greedy minimum static walk effort w",
     }

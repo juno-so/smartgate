@@ -9,7 +9,7 @@ import streamlit.components.v1 as components
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.append(str(ROOT / "engine"))
 
-from baseline import load_venue, route_static
+from baseline import load_venue, resolve_section, route_static
 from router import route_dynamic
 
 API_BASE_URL = "http://127.0.0.1:8000"
@@ -23,7 +23,7 @@ st.caption("Venue model: Team-authored zoning abstraction (Stade Al Madina, Raba
 # --- Sidebar Controls ---
 st.sidebar.header("Control Room Settings")
 data_source = st.sidebar.radio("Telemetry Source", ["Live API (localhost:8000)", "Offline Fallback Sliders"], index=0)
-routing_mode = st.sidebar.radio("Routing Engine Mode", ["DYNAMIC (SmartGate)", "STATIC (Baseline)"], index=0)
+routing_mode = st.sidebar.radio("Routing Engine Mode", ["DYNAMIC (SmartGate)", "STATIC (Printed Ticket)"], index=0)
 auto_refresh = st.sidebar.checkbox("Live Auto-Refresh (every 5s)", value=True)
 
 if st.sidebar.button("Refresh Now"):
@@ -90,7 +90,7 @@ with col_ops:
         rows.append({
             "Gate": g["gate_id"],
             "Cluster": g["cluster"],
-            "Effort (w)": g["effective_weight_w"],
+            "Base w": g["effective_weight_w"],
             "Accessible": "Yes (0m)" if g["accessible"] else f"No (+{g['elevation_gain_m']}m)",
             "Queue": lg.get("queue_people_est", 0),
             "Rate (/min)": lg.get("service_rate_per_min", 0),
@@ -109,12 +109,21 @@ with col_ops:
 with col_fan:
     st.subheader("Fan Ticket Routing Preview")
     sec = st.selectbox("Ticket Section", ["section_101", "section_102", "section_103", "section_vip_1", "section_media_1"])
+    _, sec_meta = resolve_section(sec, venue)
+    r_min, r_max = sec_meta["rows"]
+    row_num = st.number_input("Seat Row", min_value=r_min, max_value=r_max, value=(r_min + r_max) // 2)
     acc = st.checkbox("Reduced Mobility / Wheelchair (Step-Free Required)", value=False)
-    ticket = {"section": sec, "row": 12, "accessible": acc}
+    ticket = {"section": sec, "row": int(row_num), "accessible": acc}
+
+    issue_real = st.button("Issue Ticket (Record Assignment)")
 
     if routing_mode.startswith("DYNAMIC"):
         if backend_ok:
-            r = requests.get(f"{API_BASE_URL}/route", params={"section": sec, "row": 12, "accessible": str(acc).lower()}, timeout=2)
+            r = requests.get(
+                f"{API_BASE_URL}/route",
+                params={"section": sec, "row": int(row_num), "accessible": str(acc).lower(), "dry_run": str(not issue_real).lower()},
+                timeout=2,
+            )
             res = r.json()
         else:
             res = route_dynamic(ticket, venue, live_gates, now_ts=now_ts)
@@ -123,7 +132,7 @@ with col_fan:
 
     if res.get("status") == "routed":
         st.success(f"**Use {res['gate_label']}**")
-        st.write(f"**Walk Effort:** `{res['walk_effort_w']} w` — {res.get('walk_note', '')}")
+        st.write(f"**Pair Walk Effort:** `{res['walk_effort_w']} w` — {res.get('walk_note', '')}")
         if "estimated_wait_seconds" in res:
             st.write(f"**Estimated Wait:** `{res['estimated_wait_seconds']} s`")
         st.caption(f"Reason: {res['reason']}")
@@ -135,7 +144,6 @@ with st.expander("Zoning & Segregation Schematic (docs/the stadium design.html)"
     if html_file.exists():
         components.html(html_file.read_text(encoding="utf-8"), height=620, scrolling=True)
 
-# Auto-refresh loop matching the 5-second MQTT telemetry cadence
 if auto_refresh and backend_ok:
     time.sleep(5)
     st.rerun()

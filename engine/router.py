@@ -2,151 +2,150 @@ import math
 import random
 import time
 from dataclasses import dataclass
+from baseline import eligible_gates
 
 
 @dataclass
 class RouterConfig:
-    alpha: float = 0.50          # Weight for live queue wait time
-    beta: float = 0.25           # Weight for physical walking effort (w = d + 2.5h)
-    gamma: float = 0.20          # Weight for forward-looking en-route load (anti-herding)
-    delta: float = 0.05          # Weight for degraded status / stale telemetry penalty
-    temperature: float = 0.25    # Softmin temperature (lower = greedier, higher = smoother split)
-    commit_window_s: int = 150   # Recommendation validity window (seconds)
-    hard_max_wait_s: float = 1800.0
+    alpha_wait: float = 0.50
+    beta_walk: float = 0.25
+    gamma_load: float = 0.20
+    delta_penalty: float = 0.05
+    temperature: float = 0.18
     stale_after_s: int = 30
+    hard_max_wait_s: float = 1800.0
+    level_mismatch_w: float = 15.0
+    row_effort_slope: float = 0.15
 
 
-def _minmax(val: float, series: list[float]) -> float:
-    """Normalizes a value into [0.0, 1.0] across the eligible gate set."""
-    lo, hi = min(series), max(series)
-    if math.isclose(hi, lo):
-        return 0.0
-    return (val - lo) / (hi - lo)
+def _minmax(values: list[float]) -> list[float]:
+    lo, hi = min(values), max(values)
+    if hi - lo < 1e-9:
+        return [0.0 for _ in values]
+    return [(v - lo) / (hi - lo) for v in values]
 
 
-def _softmin(scores: dict[str, float], temperature: float) -> dict[str, float]:
-    """Converts cost scores into selection probabilities (lower cost -> higher probability)."""
+def _softmin(scores: list[float], temperature: float) -> list[float]:
     t = max(temperature, 1e-3)
-    min_s = min(scores.values())  # Shift by min score to prevent math.exp overflow
-    exps = {gid: math.exp(-(s - min_s) / t) for gid, s in scores.items()}
-    total = sum(exps.values())
-    return {gid: val / total for gid, val in exps.items()}
+    min_s = min(scores)
+    weights = [math.exp(-(s - min_s) / t) for s in scores]
+    total = sum(weights)
+    return [w / total for w in weights]
+
+
+def _pair_walk_effort(gate: dict, sec_meta: dict, row: int, config: RouterConfig) -> float:
+    """Computes effective effort w for a specific (section, row, gate) combination."""
+    base_w = float(gate["effective_weight_w"])
+    level_pen = config.level_mismatch_w if gate.get("level") != sec_meta.get("level") else 0.0
+    r_min, r_max = sec_meta.get("rows", [1, 20])
+    mid_row = (r_min + r_max) / 2.0
+    row_pen = config.row_effort_slope * abs(row - mid_row)
+    return round(base_w + level_pen + row_pen, 1)
 
 
 def route_dynamic(
     ticket: dict,
     venue: dict,
-    live_gates: dict[str, dict],
+    live_state: dict[str, dict],
     now_ts: int | None = None,
-    config: RouterConfig = RouterConfig(),
+    config: RouterConfig | None = None,
     rng: random.Random | None = None,
 ) -> dict:
-    now = now_ts or int(time.time())
+    config = config or RouterConfig()
     rng = rng or random.Random()
+    now = int(time.time()) if now_ts is None else now_ts
 
-    section_id = ticket.get("section")
-    section_meta = next((s for s in venue["sections"] if s["section_id"] == section_id), None)
-    if not section_meta:
-        return {"status": "error", "reason": f"unknown_section: {section_id}"}
+    cluster_id, sec_meta, matches = eligible_gates(ticket, venue)
+    if not cluster_id or not sec_meta:
+        return {"status": "error", "reason": f"Unknown section: {ticket.get('section')}"}
 
-    cluster = section_meta["cluster"]
-    accessible_req = bool(ticket.get("accessible", False))
+    r_min, r_max = sec_meta.get("rows", [1, 100])
+    row = int(ticket.get("row", r_min))
+    if not (r_min <= row <= r_max):
+        return {
+            "status": "error",
+            "reason": f"Row {row} is outside {ticket['section']} valid range [{r_min}..{r_max}]",
+        }
 
-    # =========================================================================
-    # STAGE 1: Hard Safety, Segregation & Accessibility Filters (Non-Negotiable)
-    # =========================================================================
-    eligible = []
-    for g in venue["gates"]:
-        if g["cluster"] != cluster:
-            continue
-        if section_id not in g["serves"]:
-            continue
-        if accessible_req and (not g["accessible"] or g["elevation_gain_m"] > 0):
-            continue
+    if not matches:
+        return {"status": "hold", "reason": "No accessible gate defined in cluster"}
 
-        live = live_gates.get(g["gate_id"], {})
+    candidates = []
+    for g in matches:
+        gid = g["gate_id"]
+        live = live_state.get(gid)
+        if not live:
+            continue  # Fail-closed: never route to a gate with no telemetry
+
         status = live.get("status", "operational")
-        wait_s = float(live.get("estimated_wait_seconds", 0.0))
-
-        if status not in ("operational", "degraded"):
+        if status in ("closed", "stalled"):
             continue
+
+        last_seen = int(live.get("last_seen", 0))
+        if last_seen <= 0 or (now - last_seen) > config.stale_after_s:
+            continue  # Fail-closed: exclude blind/stale gates
+
+        wait_s = float(live.get("estimated_wait_seconds", 0.0))
         if wait_s >= config.hard_max_wait_s:
             continue
 
-        eligible.append((g, live))
+        pen = 0.4 if status == "degraded" else 0.0
+        pair_w = _pair_walk_effort(g, sec_meta, row, config)
 
-    # Fail safe, never fail open
-    if not eligible:
+        candidates.append({
+            "gate": g,
+            "pair_w": pair_w,
+            "wait_s": wait_s,
+            "assigned_5m": float(live.get("assigned_last_5min", 0.0)),
+            "penalty": pen,
+        })
+
+    if not candidates:
         return {
             "status": "hold",
-            "reason": "no_safe_eligible_gate — steward assistance required",
-            "alert_ops": True,
+            "cluster": cluster_id,
+            "section": ticket["section"],
+            "row": row,
+            "reason": "All eligible gates are closed, stale, or over safety threshold — hold at concourse",
         }
 
-    # =========================================================================
-    # STAGE 2: Multi-Objective Soft Cost Score
-    # =========================================================================
-    waits = [float(live.get("estimated_wait_seconds", 0.0)) for _, live in eligible]
-    efforts = [float(g["effective_weight_w"]) for g, _ in eligible]
-    loads = []
-    penalties = []
+    norm_wait = _minmax([c["wait_s"] for c in candidates])
+    norm_walk = _minmax([c["pair_w"] for c in candidates])
+    norm_load = _minmax([c["assigned_5m"] for c in candidates])
 
-    for g, live in eligible:
-        cap_5min = max(1.0, float(g["lanes"]) * float(g["nominal_rate_per_lane_min"]) * 5.0)
-        assigned_5m = float(live.get("assigned_last_5min", 0.0))
-        loads.append(assigned_5m / cap_5min)
+    costs = [
+        config.alpha_wait * norm_wait[i]
+        + config.beta_walk * norm_walk[i]
+        + config.gamma_load * norm_load[i]
+        + config.delta_penalty * candidates[i]["penalty"]
+        for i in range(len(candidates))
+    ]
+    probs = _softmin(costs, config.temperature)
 
-        pen = 0.0
-        if live.get("status") == "degraded":
-            pen += 0.5
-        last_seen = int(live.get("last_seen", now))
-        if last_seen > 0 and (now - last_seen) > config.stale_after_s:
-            pen += 0.5
-        penalties.append(min(1.0, pen))
+    r_val = rng.random()
+    cum = 0.0
+    chosen_idx = len(candidates) - 1
+    for i, p in enumerate(probs):
+        cum += p
+        if r_val <= cum:
+            chosen_idx = i
+            break
 
-    scores = {}
-    for (g, _), w, e, l, p in zip(eligible, waits, efforts, loads, penalties):
-        scores[g["gate_id"]] = (
-            config.alpha * _minmax(w, waits)
-            + config.beta * _minmax(e, efforts)
-            + config.gamma * _minmax(l, loads)
-            + config.delta * p
-        )
-
-    # =========================================================================
-    # STAGE 3: Softmin Probabilistic Assignment (Anti-Herding)
-    # =========================================================================
-    probs = _softmin(scores, config.temperature)
-    gate_ids = list(probs.keys())
-    weights = [probs[gid] for gid in gate_ids]
-    chosen_id = rng.choices(gate_ids, weights=weights, k=1)[0]
-
-    chosen_static, chosen_live = next(item for item in eligible if item[0]["gate_id"] == chosen_id)
-    ranked = sorted(eligible, key=lambda item: scores[item[0]["gate_id"]])
-
-    walk_note = (
-        "Step-free lower level access"
-        if chosen_static["elevation_gain_m"] == 0
-        else f"Upper tier — +{chosen_static['elevation_gain_m']} m climb"
-    )
-    is_fresh = (now - int(chosen_live.get("last_seen", now))) <= config.stale_after_s
+    chosen = candidates[chosen_idx]
+    g = chosen["gate"]
 
     return {
         "status": "routed",
-        "ticket": {"section": section_id, "row": ticket.get("row"), "accessible": accessible_req},
-        "recommended_gate": chosen_id,
-        "gate_label": chosen_static["label"],
-        "estimated_wait_seconds": round(float(chosen_live.get("estimated_wait_seconds", 0.0)), 1),
-        "walk_effort_w": chosen_static["effective_weight_w"],
-        "walk_note": walk_note,
-        "alternatives": [
-            {
-                "gate_id": g["gate_id"],
-                "estimated_wait_seconds": round(float(l.get("estimated_wait_seconds", 0.0)), 1),
-            }
-            for g, l in ranked if g["gate_id"] != chosen_id
-        ],
-        "reason": f"Selected {chosen_id} (cost={scores[chosen_id]:.2f}, prob={probs[chosen_id]:.0%}) balancing wait and effort",
-        "valid_until": now + config.commit_window_s,
-        "confidence": 0.90 if is_fresh else 0.55,
+        "mode": "dynamic_softmin",
+        "cluster": cluster_id,
+        "section": ticket["section"],
+        "row": row,
+        "recommended_gate": g["gate_id"],
+        "gate_label": g["label"],
+        "walk_effort_w": chosen["pair_w"],
+        "walk_note": g["walk_note"],
+        "estimated_wait_seconds": round(chosen["wait_s"], 1),
+        "selection_probability": round(probs[chosen_idx], 3),
+        "valid_until": now + 150,
+        "reason": f"Selected {g['gate_id']} (cost={costs[chosen_idx]:.2f}, prob={probs[chosen_idx]:.0%}) balancing wait and effort",
     }

@@ -24,8 +24,14 @@ MQTT_TOPIC = "stadium/al_madina/+/+/telemetry"
 venue = load_venue(ROOT / "shared" / "venue_model.json")
 
 
+def get_db() -> sqlite3.Connection:
+    conn = sqlite3.connect(DB_PATH, timeout=5.0)
+    conn.execute("PRAGMA journal_mode=WAL;")
+    return conn
+
+
 def init_db():
-    with sqlite3.connect(DB_PATH) as conn:
+    with get_db() as conn:
         conn.execute("""
             CREATE TABLE IF NOT EXISTS gate_state (
                 gate_id TEXT PRIMARY KEY,
@@ -44,7 +50,7 @@ def init_db():
 def get_all_live_gates() -> dict[str, dict]:
     now_ts = int(time.time())
     gates = {}
-    with sqlite3.connect(DB_PATH) as conn:
+    with get_db() as conn:
         rows = conn.execute("SELECT gate_id, state_json FROM gate_state").fetchall()
         for gid, raw in rows:
             state = json.loads(raw)
@@ -67,7 +73,7 @@ def on_mqtt_message(client, userdata, msg):
 
         gid = str(payload["gate_id"])
         now_ts = int(time.time())
-        with sqlite3.connect(DB_PATH) as conn:
+        with get_db() as conn:
             row = conn.execute("SELECT state_json FROM gate_state WHERE gate_id = ?", (gid,)).fetchone()
             prev = json.loads(row[0]) if row else None
             updated = compute_gate_state(payload, prev, now_ts)
@@ -111,7 +117,7 @@ def get_state():
             "queue_people_est": 0,
             "service_rate_per_min": g["lanes"] * g["nominal_rate_per_lane_min"],
             "estimated_wait_seconds": 0.0,
-            "status": "operational",
+            "status": "offline",
             "last_seen": 0,
             "assigned_last_5min": 0,
         })
@@ -133,6 +139,7 @@ def get_route(
     section: str = Query(..., example="section_101"),
     row: int = Query(1, ge=1),
     accessible: bool = Query(False),
+    dry_run: bool = Query(False),
 ):
     now_ts = int(time.time())
     live = get_all_live_gates()
@@ -145,8 +152,8 @@ def get_route(
     if decision.get("status") == "error":
         raise HTTPException(status_code=400, detail=decision["reason"])
 
-    if decision.get("status") == "routed":
-        with sqlite3.connect(DB_PATH) as conn:
+    if decision.get("status") == "routed" and not dry_run:
+        with get_db() as conn:
             conn.execute(
                 "INSERT INTO assignments (gate_id, ts) VALUES (?, ?)",
                 (decision["recommended_gate"], now_ts),
