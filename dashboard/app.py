@@ -1,3 +1,4 @@
+import json
 import sys
 import time
 from pathlib import Path
@@ -13,6 +14,7 @@ from baseline import load_venue, resolve_section, route_static
 from router import route_dynamic
 
 API_BASE_URL = "http://127.0.0.1:8000"
+BENCHMARK_JSON = ROOT / "docs" / "benchmark_results.json"
 
 st.set_page_config(page_title="SmartGate Al Madina — Control Room", layout="wide")
 venue = load_venue(ROOT / "shared" / "venue_model.json")
@@ -142,13 +144,18 @@ with col_fan:
         st.error(f"**HOLD:** {res.get('reason', 'unknown error')}")
 
     with st.expander("How It Works: 18,000-Fan Benchmark Mechanism", expanded=True):
-        st.caption("10-seed paired simulation (Cluster N, 75% compliance): Mean wait -64.0% ± 9.7% | P95 wait -74.9% ± 5.5% | Walk delta +0.84 w")
-        mech_table = pd.DataFrame([
-            {"Gate": "gate_n1", "Cap (/min)": 84, "Printed Assigned": 6614, "Printed Peak Q": 391, "Dynamic Assigned": 6297, "Dynamic Peak Q": 115},
-            {"Gate": "gate_n2", "Cap (/min)": 90, "Printed Assigned": 5737, "Printed Peak Q": 70,  "Dynamic Assigned": 5969, "Dynamic Peak Q": 115},
-            {"Gate": "gate_n3", "Cap (/min)": 90, "Printed Assigned": 5649, "Printed Peak Q": 43,  "Dynamic Assigned": 5734, "Dynamic Peak Q": 115},
-        ])
-        st.dataframe(mech_table, use_container_width=True, hide_index=True)
+        if BENCHMARK_JSON.exists():
+            bdata = json.loads(BENCHMARK_JSON.read_text(encoding="utf-8"))
+            hl = bdata["headline"]
+            st.caption(
+                f"{hl['seeds']}-seed paired simulation (Cluster N, {int(hl['compliance']*100)}% compliance): "
+                f"Mean wait -{hl['mean_wait_reduction_pct']}% ± {hl['mean_wait_reduction_std']}% | "
+                f"P95 wait -{hl['p95_wait_reduction_pct']}% ± {hl['p95_wait_reduction_std']}% | "
+                f"Walk delta +{hl['walk_effort_delta_w']} w"
+            )
+            st.dataframe(pd.DataFrame(bdata["mechanism"]), use_container_width=True, hide_index=True)
+        else:
+            st.info("Run `python engine/simulation.py` once to populate live benchmark metrics.")
 
 with st.expander("Zoning & Segregation Schematic (docs/the stadium design.html)", expanded=True):
     html_file = ROOT / "docs" / "the stadium design.html"

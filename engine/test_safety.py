@@ -20,7 +20,7 @@ def test_cluster_segregation_is_absolute():
 
 
 def test_wheelchair_ticket_never_routed_to_stairs():
-    """Even when gate_n1 has a 15-min wait and n2/n3 are empty, wheelchair fans only get step-free gate_n1."""
+    """Even when gate_n1 has a 500 s wait and n2/n3 are empty, wheelchair fans only get step-free gate_n1."""
     live = {
         "gate_n1": {"status": "operational", "estimated_wait_seconds": 500, "last_seen": 1000},
         "gate_n2": {"status": "operational", "estimated_wait_seconds": 5, "last_seen": 1000},
@@ -99,14 +99,14 @@ def test_row_anchor_steers_gate_selection():
         "gate_n2": {"status": "operational", "estimated_wait_seconds": 120, "last_seen": 1000},
         "gate_n3": {"status": "operational", "estimated_wait_seconds": 120, "last_seen": 1000},
     }
-    # 1. Pure within-section isolation (identical section_103 level penalty)
+    # 1. Pure within-section isolation across 2,000 draws
     sec103_front = [
         route_dynamic({"section": "section_103", "row": 41, "accessible": False}, venue, live, now_ts=1000, rng=random.Random(i))["recommended_gate"]
-        for i in range(400)
+        for i in range(2000)
     ]
     sec103_back = [
         route_dynamic({"section": "section_103", "row": 49, "accessible": False}, venue, live, now_ts=1000, rng=random.Random(i))["recommended_gate"]
-        for i in range(400)
+        for i in range(2000)
     ]
     assert sec103_back.count("gate_n3") > sec103_front.count("gate_n3")
 

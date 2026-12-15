@@ -1,0 +1,39 @@
+{
+  "headline": {
+    "fans": 18000,
+    "seeds": 10,
+    "compliance": 0.75,
+    "mean_wait_reduction_pct": 64.0,
+    "mean_wait_reduction_std": 9.7,
+    "p95_wait_reduction_pct": 74.9,
+    "p95_wait_reduction_std": 5.5,
+    "peak_queue_reduction_pct": 73.3,
+    "walk_effort_delta_w": 0.84
+  },
+  "mechanism": [
+    {
+      "Gate": "gate_n1",
+      "Cap (/min)": 84,
+      "Printed Assigned": 6614,
+      "Printed Peak Q": 391,
+      "Dynamic Assigned": 6297,
+      "Dynamic Peak Q": 115
+    },
+    {
+      "Gate": "gate_n2",
+      "Cap (/min)": 90,
+      "Printed Assigned": 5737,
+      "Printed Peak Q": 70,
+      "Dynamic Assigned": 5969,
+      "Dynamic Peak Q": 115
+    },
+    {
+      "Gate": "gate_n3",
+      "Cap (/min)": 90,
+      "Printed Assigned": 5649,
+      "Printed Peak Q": 43,
+      "Dynamic Assigned": 5734,
+      "Dynamic Peak Q": 115
+    }
+  ]
+}

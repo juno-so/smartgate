@@ -1,9 +1,14 @@
+import json
 import random
 from collections import deque
+from pathlib import Path
 import numpy as np
 import pandas as pd
 from baseline import load_venue, route_static, route_static_greedy
 from router import RouterConfig, route_dynamic
+
+ROOT = Path(__file__).resolve().parent.parent
+BENCHMARK_OUT = ROOT / "docs" / "benchmark_results.json"
 
 
 def generate_arrival_trace(total_fans: int = 18000, duration_min: int = 120, venue: dict | None = None, seed: int = 42) -> list[dict]:
@@ -45,6 +50,7 @@ def run_policy(mode: str, arrivals: list[dict], venue: dict, compliance: float =
     peak_queues = {gid: 0 for gid in n_gates}
     assigned_counts = {gid: 0 for gid in n_gates}
     imbalance_samples = []
+    holds = 0
 
     idx = 0
     total_fans = len(arrivals)
@@ -76,9 +82,13 @@ def run_policy(mode: str, arrivals: list[dict], venue: dict, compliance: float =
             printed_gate = route_static(fan, venue)["recommended_gate"]
             if mode == "DYNAMIC":
                 dyn_res = route_dynamic(fan, venue, live_gates, now_ts=t, config=RouterConfig(), rng=rng_route)
-                rec_gate = dyn_res.get("recommended_gate", printed_gate)
-                complies = rng_comp.random() < compliance
-                chosen_gate = rec_gate if (complies or fan["accessible"]) else printed_gate
+                if dyn_res.get("status") != "routed":
+                    holds += 1
+                    chosen_gate = printed_gate
+                else:
+                    rec_gate = dyn_res["recommended_gate"]
+                    complies = rng_comp.random() < compliance
+                    chosen_gate = rec_gate if (complies or fan["accessible"]) else printed_gate
             elif mode == "STATIC_GREEDY":
                 chosen_gate = route_static_greedy(fan, venue)["recommended_gate"]
             else:
@@ -116,6 +126,7 @@ def run_policy(mode: str, arrivals: list[dict], venue: dict, compliance: float =
         "Peak Queue": max(peak_queues.values()),
         "Imbalance (CV)": round(float(np.mean(imbalance_samples)), 3) if imbalance_samples else None,
         "Mean Effort (w)": round(float(np.mean(walk_efforts)), 2),
+        "Holds": holds,
         "Unserved": unserved,
         "Gate Peaks": dict(peak_queues),
         "Gate Assigned": dict(assigned_counts),
@@ -137,11 +148,23 @@ if __name__ == "__main__":
         peak_reds.append((1.0 - dy_r["Peak Queue"] / st_r["Peak Queue"]) * 100)
         effort_deltas.append(dy_r["Mean Effort (w)"] - st_r["Mean Effort (w)"])
 
+    headline = {
+        "fans": 18000,
+        "seeds": len(seeds),
+        "compliance": 0.75,
+        "mean_wait_reduction_pct": round(float(np.mean(mean_reds)), 1),
+        "mean_wait_reduction_std": round(float(np.std(mean_reds)), 1),
+        "p95_wait_reduction_pct": round(float(np.mean(p95_reds)), 1),
+        "p95_wait_reduction_std": round(float(np.std(p95_reds)), 1),
+        "peak_queue_reduction_pct": round(float(np.mean(peak_reds)), 1),
+        "walk_effort_delta_w": round(float(np.mean(effort_deltas)), 2),
+    }
+
     print("\n=== 1. HEADLINE MULTI-SEED BENCHMARK (18,000 FANS, 10 PAIRED SEEDS, p=0.75) ===")
-    print(f"Mean wait reduction  : {np.mean(mean_reds):.1f}% ± {np.std(mean_reds):.1f}%  (range {np.min(mean_reds):.1f}%–{np.max(mean_reds):.1f}%)")
-    print(f"P95 wait reduction   : {np.mean(p95_reds):.1f}% ± {np.std(p95_reds):.1f}%  (range {np.min(p95_reds):.1f}%–{np.max(p95_reds):.1f}%)")
-    print(f"Peak queue reduction : {np.mean(peak_reds):.1f}% ± {np.std(peak_reds):.1f}%")
-    print(f"Walk effort delta    : +{np.mean(effort_deltas):.2f} w ± {np.std(effort_deltas):.2f} w")
+    print(f"Mean wait reduction  : {headline['mean_wait_reduction_pct']:.1f}% ± {headline['mean_wait_reduction_std']:.1f}%  (range {np.min(mean_reds):.1f}%–{np.max(mean_reds):.1f}%)")
+    print(f"P95 wait reduction   : {headline['p95_wait_reduction_pct']:.1f}% ± {headline['p95_wait_reduction_std']:.1f}%  (range {np.min(p95_reds):.1f}%–{np.max(p95_reds):.1f}%)")
+    print(f"Peak queue reduction : {headline['peak_queue_reduction_pct']:.1f}% ± {np.std(peak_reds):.1f}%")
+    print(f"Walk effort delta    : +{headline['walk_effort_delta_w']:.2f} w ± {np.std(effort_deltas):.2f} w")
 
     # 2. Policy Comparison Table & Per-Gate Equalization Mechanism (seed=42)
     trace_42 = generate_arrival_trace(total_fans=18000, duration_min=120, venue=venue, seed=42)
@@ -149,7 +172,7 @@ if __name__ == "__main__":
     r_fair_42 = run_policy("STATIC_PRINTED", trace_42, venue, seed=42)
     r_dyn_42 = run_policy("DYNAMIC", trace_42, venue, compliance=0.75, seed=42)
 
-    summary_cols = ["Policy", "Mean Wait (s)", "P95 Wait (s)", "Max Wait (s)", "Peak Queue", "Imbalance (CV)", "Mean Effort (w)", "Unserved"]
+    summary_cols = ["Policy", "Mean Wait (s)", "P95 Wait (s)", "Max Wait (s)", "Peak Queue", "Imbalance (CV)", "Mean Effort (w)", "Holds", "Unserved"]
     print("\n=== 2. POLICY COMPARISON TABLE (SEED=42, 18,000 FANS) ===")
     print(pd.DataFrame([r_greedy_42, r_fair_42, r_dyn_42])[summary_cols].to_string(index=False))
 
@@ -160,7 +183,7 @@ if __name__ == "__main__":
         gid = g["gate_id"]
         mech_rows.append({
             "Gate": gid,
-            "Capacity (/min)": g["lanes"] * g["nominal_rate_per_lane_min"],
+            "Cap (/min)": g["lanes"] * g["nominal_rate_per_lane_min"],
             "Printed Assigned": r_fair_42["Gate Assigned"][gid],
             "Printed Peak Q": r_fair_42["Gate Peaks"][gid],
             "Dynamic Assigned": r_dyn_42["Gate Assigned"][gid],
@@ -183,13 +206,12 @@ if __name__ == "__main__":
             "Wait Reduction": f"{red:.1f}%",
             "Static P95 (s)": st_res["P95 Wait (s)"],
             "Dynamic P95 (s)": dy_res["P95 Wait (s)"],
-            "Static CV": st_res["Imbalance (CV)"],
-            "Dynamic CV": dy_res["Imbalance (CV)"],
+            "Dynamic Holds": dy_res["Holds"],
             "Static Unserved": st_res["Unserved"],
             "Dynamic Unserved": dy_res["Unserved"],
         })
     print(pd.DataFrame(sweep_rows).fillna("n/a").to_string(index=False))
-    print("Operational Value Window: 15k–22k fans/cluster. Below 14k, queues do not form; above 24k, all gates saturate.")
+    print("Operational Value Window: 15k–22k fans/cluster. Above ~22k, gates exceed the 600s safety threshold (Holds > 0) and simulation falls back to printed gates.")
 
     # 5. Compliance Sensitivity Sweep
     print("\n=== 5. FAN COMPLIANCE SENSITIVITY (18,000 FANS, SEED=42) ===")
@@ -204,3 +226,8 @@ if __name__ == "__main__":
             "Actual Effort (w)": dy_res["Mean Effort (w)"],
         })
     print(pd.DataFrame(comp_rows).to_string(index=False))
+
+    # Persist single-source-of-truth benchmark JSON for Dashboard UI
+    BENCHMARK_OUT.parent.mkdir(parents=True, exist_ok=True)
+    with open(BENCHMARK_OUT, "w", encoding="utf-8") as f:
+        json.dump({"headline": headline, "mechanism": mech_rows}, f, indent=2)

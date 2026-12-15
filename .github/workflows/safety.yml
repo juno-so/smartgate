@@ -1,4 +1,4 @@
-name: SmartGate Safety & Routing Invariants
+name: SmartGate Safety & Smoke CI
 
 on:
   push:
@@ -12,7 +12,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install engine dependencies
-        run: pip install -r engine/requirements.txt
-      - name: Run safety and routing tests
+      - name: Install dependencies
+        run: |
+          pip install -r engine/requirements.txt -r edge/requirements.txt -r backend/requirements.txt
+      - name: Run safety and routing invariants
         run: pytest engine/test_safety.py -v
+      - name: Smoke check backend and edge modules
+        run: |
+          python -c "import backend.server; import edge.virtual_fleet; print('Smoke imports OK')"
