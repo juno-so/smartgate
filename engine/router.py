@@ -15,7 +15,7 @@ class RouterConfig:
     stale_after_s: int = 30
     hard_max_wait_s: float = 1800.0
     level_mismatch_w: float = 15.0
-    row_effort_slope: float = 0.15
+    row_effort_slope: float = 0.60
 
 
 def _minmax(values: list[float]) -> list[float]:
@@ -39,7 +39,8 @@ def _pair_walk_effort(gate: dict, sec_meta: dict, row: int, config: RouterConfig
     level_pen = config.level_mismatch_w if gate.get("level") != sec_meta.get("level") else 0.0
     r_min, r_max = sec_meta.get("rows", [1, 20])
     mid_row = (r_min + r_max) / 2.0
-    row_pen = config.row_effort_slope * abs(row - mid_row)
+    anchor = float(gate.get("row_anchor", mid_row))
+    row_pen = config.row_effort_slope * abs(row - anchor)
     return round(base_w + level_pen + row_pen, 1)
 
 
@@ -68,14 +69,21 @@ def route_dynamic(
         }
 
     if not matches:
-        return {"status": "hold", "reason": "No accessible gate defined in cluster"}
+        return {
+            "status": "hold",
+            "alert_ops": True,
+            "cluster": cluster_id,
+            "section": ticket["section"],
+            "row": row,
+            "reason": "No accessible step-free gate defined in cluster",
+        }
 
     candidates = []
     for g in matches:
         gid = g["gate_id"]
         live = live_state.get(gid)
         if not live:
-            continue  # Fail-closed: never route to a gate with no telemetry
+            continue
 
         status = live.get("status", "operational")
         if status in ("closed", "stalled"):
@@ -83,7 +91,7 @@ def route_dynamic(
 
         last_seen = int(live.get("last_seen", 0))
         if last_seen <= 0 or (now - last_seen) > config.stale_after_s:
-            continue  # Fail-closed: exclude blind/stale gates
+            continue
 
         wait_s = float(live.get("estimated_wait_seconds", 0.0))
         if wait_s >= config.hard_max_wait_s:
@@ -91,18 +99,21 @@ def route_dynamic(
 
         pen = 0.4 if status == "degraded" else 0.0
         pair_w = _pair_walk_effort(g, sec_meta, row, config)
+        cap_5m = max(1.0, float(g["lanes"]) * float(g["nominal_rate_per_lane_min"]) * 5.0)
+        load_util = float(live.get("assigned_last_5min", 0.0)) / cap_5m
 
         candidates.append({
             "gate": g,
             "pair_w": pair_w,
             "wait_s": wait_s,
-            "assigned_5m": float(live.get("assigned_last_5min", 0.0)),
+            "load_util": load_util,
             "penalty": pen,
         })
 
     if not candidates:
         return {
             "status": "hold",
+            "alert_ops": True,
             "cluster": cluster_id,
             "section": ticket["section"],
             "row": row,
@@ -111,7 +122,7 @@ def route_dynamic(
 
     norm_wait = _minmax([c["wait_s"] for c in candidates])
     norm_walk = _minmax([c["pair_w"] for c in candidates])
-    norm_load = _minmax([c["assigned_5m"] for c in candidates])
+    norm_load = _minmax([c["load_util"] for c in candidates])
 
     costs = [
         config.alpha_wait * norm_wait[i]

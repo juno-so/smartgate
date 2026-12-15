@@ -1,14 +1,17 @@
-# Smartgate
-Closed-loop IoT + Cloud dynamic gate routing system for stadium crowd management (INPT Cloud & IoT Engineering Project).
+# SmartGate Al Madina — Dynamic Crowd-Routing System
+
+Real-time IoT & cloud ingress routing prototype for **Stade Al Madina (Rabat)** ahead of the 2030 FIFA World Cup. SmartGate balances queue wait times, walking/stair effort ($w = d + 2.5h$), row anchors, and anti-herding load penalties across perimeter gates while enforcing hard safety and accessibility invariants.
 
 ## Architecture
-1. **Edge (`edge/`)**: Simulated or ESP32 sensor nodes publishing queue telemetry via MQTT every 5 s.
-2. **Backend (`backend/`)**: Eclipse Mosquitto + FastAPI + SQLite computing EWMA-smoothed Little's Law wait times (`W = L / λ`).
-3. **Engine (`engine/`)**: Hard safety/segregation filtering + Softmin multi-objective routing + discrete-event benchmark simulation.
-4. **Dashboard (`dashboard/`)**: Live Streamlit Control Room + Fan Ticket Routing preview.
 
-## Quickstart (Local Zero-Cost Stack)
-1. Start MQTT Broker: `mosquitto -c backend/mosquitto.conf -v`
-2. Start Backend API: `uvicorn backend.server:app --reload --port 8000`
-3. Start Virtual Gate Sensors: `python edge/virtual_fleet.py`
-4. Start Control Room UI: `streamlit run dashboard/app.py`
+```text
+[Edge Layer: ESP32 HAL / Virtual Fleet]
+       │  MQTT JSON (QoS 1, 5s cadence)
+       ▼
+[Broker: Eclipse Mosquitto (localhost:1883)]
+       │
+       ▼
+[Backend: FastAPI + EWMA + Little's Law + SQLite WAL]
+       │  GET /state  &  GET /route
+       ▼
+[Routing Engine: Softmin + Safety Invariants]  ───►  [Control Room UI: Streamlit]

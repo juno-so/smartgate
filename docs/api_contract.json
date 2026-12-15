@@ -1,0 +1,60 @@
+{
+  "contract_version": "1.2.0",
+  "project": "SmartGate Al Madina",
+  "mqtt": {
+    "telemetry_topic_pattern": "stadium/al_madina/{cluster}/{gate_id}/telemetry",
+    "status_topic_pattern": "stadium/al_madina/{cluster}/{gate_id}/status",
+    "qos": 1,
+    "telemetry_schema": {
+      "required": [
+        "gate_id",
+        "cluster",
+        "timestamp",
+        "queue_people_est",
+        "people_passed_last_min"
+      ],
+      "optional": [
+        "boot_id",
+        "seq",
+        "queue_length_cm",
+        "turnstile_status",
+        "screening_status",
+        "battery_voltage",
+        "rssi",
+        "firmware_version"
+      ],
+      "example": {
+        "gate_id": "gate_n1",
+        "cluster": "N",
+        "boot_id": 482910,
+        "seq": 14,
+        "timestamp": 1797336000,
+        "queue_length_cm": 50,
+        "queue_people_est": 75,
+        "people_passed_last_min": 78,
+        "turnstile_status": "operational",
+        "screening_status": "operational",
+        "battery_voltage": 4.2,
+        "rssi": -54,
+        "firmware_version": "0.2.0-hal"
+      }
+    }
+  },
+  "http_api": {
+    "base_url": "http://127.0.0.1:8000",
+    "endpoints": {
+      "GET /state": {
+        "description": "Returns merged venue metadata, live EWMA gate metrics, and active wait/hold alerts."
+      },
+      "GET /route": {
+        "description": "Computes Softmin dynamic gate recommendation with hard safety/staleness invariants.",
+        "query_params": {
+          "section": "string (required, e.g., section_101)",
+          "row": "integer (required, validated against section row bounds)",
+          "accessible": "boolean (default: false; enforces step-free elevation_gain_m == 0)",
+          "dry_run": "boolean (default: false; when true, skips writing assignment/hold events to SQLite)"
+        }
+      }
+    }
+  }
+}

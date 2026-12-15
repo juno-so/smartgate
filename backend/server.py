@@ -45,6 +45,14 @@ def init_db():
                 ts INTEGER NOT NULL
             )
         """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS hold_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                cluster TEXT NOT NULL,
+                reason TEXT NOT NULL,
+                ts INTEGER NOT NULL
+            )
+        """)
 
 
 def get_all_live_gates() -> dict[str, dict]:
@@ -125,6 +133,18 @@ def get_state():
         if lg.get("estimated_wait_seconds", 0) > 180:
             alerts.append({"gate_id": gid, "severity": "warning", "message": "Wait exceeds 180 s"})
 
+    with get_db() as conn:
+        recent_holds = conn.execute(
+            "SELECT cluster, COUNT(*) FROM hold_events WHERE ts >= ? GROUP BY cluster",
+            (now_ts - 300,),
+        ).fetchall()
+        for cluster_id, cnt in recent_holds:
+            alerts.append({
+                "gate_id": f"CLUSTER_{cluster_id}",
+                "severity": "critical",
+                "message": f"{cnt} fan(s) held at concourse in last 5 min — inspect accessible/stale gates",
+            })
+
     return {
         "event_id": "wc2030_group_rabat_01",
         "generated_at": now_ts,
@@ -152,10 +172,16 @@ def get_route(
     if decision.get("status") == "error":
         raise HTTPException(status_code=400, detail=decision["reason"])
 
-    if decision.get("status") == "routed" and not dry_run:
+    if not dry_run:
         with get_db() as conn:
-            conn.execute(
-                "INSERT INTO assignments (gate_id, ts) VALUES (?, ?)",
-                (decision["recommended_gate"], now_ts),
-            )
+            if decision.get("status") == "routed":
+                conn.execute(
+                    "INSERT INTO assignments (gate_id, ts) VALUES (?, ?)",
+                    (decision["recommended_gate"], now_ts),
+                )
+            elif decision.get("status") == "hold":
+                conn.execute(
+                    "INSERT INTO hold_events (cluster, reason, ts) VALUES (?, ?, ?)",
+                    (decision.get("cluster", "?"), decision["reason"], now_ts),
+                )
     return decision

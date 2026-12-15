@@ -6,7 +6,12 @@ DEFAULT_VENUE_PATH = Path(__file__).resolve().parent.parent / "shared" / "venue_
 
 def load_venue(path: Path | str = DEFAULT_VENUE_PATH) -> dict:
     with open(path, "r", encoding="utf-8") as f:
-        return json.load(f)
+        venue = json.load(f)
+
+    k = float(venue.get("stair_impedance_multiplier", 2.5))
+    for g in venue.get("gates", []):
+        g["effective_weight_w"] = round(float(g["distance_m"]) + k * float(g["elevation_gain_m"]), 2)
+    return venue
 
 
 def resolve_section(section_id: str, venue: dict) -> tuple[str, dict] | None:
@@ -27,7 +32,7 @@ def eligible_gates(ticket: dict, venue: dict) -> tuple[str | None, dict | None, 
         g for g in venue["gates"]
         if g["cluster"] == cluster_id
         and ticket["section"] in g["serves"]
-        and (not require_acc or g["accessible"])
+        and (not require_acc or (g["accessible"] and float(g.get("elevation_gain_m", 0)) == 0.0))
     ]
     return cluster_id, sec_meta, matches
 
@@ -38,12 +43,11 @@ def route_static(ticket: dict, venue: dict) -> dict:
     if not cluster_id or not sec_meta:
         return {"status": "error", "reason": f"Unknown section: {ticket.get('section')}"}
     if not matches:
-        return {"status": "hold", "reason": "No accessible gate available in cluster"}
+        return {"status": "hold", "alert_ops": True, "reason": "No accessible gate available in cluster"}
 
     default_gid = sec_meta.get("default_gate")
     chosen = next((g for g in matches if g["gate_id"] == default_gid), None)
     if chosen is None:
-        # Wheelchair user in upper section overrides printed upper gate to step-free gate
         chosen = min(matches, key=lambda g: g["effective_weight_w"])
 
     return {
@@ -66,7 +70,7 @@ def route_static_greedy(ticket: dict, venue: dict) -> dict:
     if not cluster_id or not sec_meta:
         return {"status": "error", "reason": f"Unknown section: {ticket.get('section')}"}
     if not matches:
-        return {"status": "hold", "reason": "No accessible gate available in cluster"}
+        return {"status": "hold", "alert_ops": True, "reason": "No accessible gate available in cluster"}
 
     chosen = min(matches, key=lambda g: g["effective_weight_w"])
     return {
