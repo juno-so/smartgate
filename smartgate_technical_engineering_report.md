@@ -102,7 +102,7 @@ Before evaluating any optimization score, `route_dynamic()` enforces five non-ne
 1. **Cluster & Section Segregation:** Only gates belonging to the ticket's cluster and serving list are considered.
 2. **Step-Free Accessibility Guard:** When `accessible=True`, candidate gates must satisfy both `accessible == True` **and** `elevation_gain_m == 0.0` (defense-in-depth against metadata typos).
 3. **Operational Status Check:** Gates marked `closed` or `stalled` are excluded.
-4. **Fail-Closed Telemetry Freshness:** Gates with `last_seen <= 0` (never reported) or $(t_{\text{now}} - \text{last\_seen}) > 30\text{ s}$ are excluded so spectators are never routed blind.
+4. **Fail-Closed Telemetry Freshness:** Gates with `last_seen <= 0` (never reported) or $(t_{\text{now}} - t_{\text{seen}}) > 30\text{ s}$ are excluded so spectators are never routed blind.
 5. **Hard Wait Ceiling:** Gates with $\hat{W}_t \ge 600.0\text{ s}$ ($10\text{ min}$) are excluded. If no safe gate remains, the engine returns `status="hold"` with `alert_ops=True`.
 
 ### 4.2 Multi-Objective Softmin Selection
@@ -115,7 +115,7 @@ where $P_i = 0.4$ if the gate is `degraded` and $0.0$ otherwise. To prevent dete
 $$P(\text{gate } i) = \frac{\exp\big(-(C_i - C_{\min}) / \tau\big)}{\sum_{j \in \mathcal{G}_{\text{elig}}} \exp\big(-(C_j - C_{\min}) / \tau\big)}$$
 
 ### 4.3 Automated Verification & CI (`engine/test_safety.py`)
-Seven automated `pytest` invariants run on every push via GitHub Actions (`.github/workflows/safety.yml`), verifying cluster segregation, step-free wheelchair routing under extreme congestion, defense-in-depth against corrupted elevation flags, fail-safe `HOLD` alerts on gate closure, exclusion of unseen/stale gates, congestion diversion, and within-section row steering. CI also smoke-imports `backend.server` and `edge.virtual_fleet`, re-executes `simulation.py`, and runs `git diff --exit-code docs/benchmark_results.json` to guarantee the dashboard snapshot never drifts from the simulation engine.
+Seven automated `pytest` invariants run on every push via GitHub Actions (`.github/workflows/safety.yml`), verifying cluster segregation, step-free wheelchair routing under extreme congestion, defense-in-depth against corrupted elevation flags, fail-safe `HOLD` alerts on gate closure, exclusion of unseen/stale gates, congestion diversion, and within-section row steering. CI also smoke-imports `backend.server` and `edge.virtual_fleet`, re-executes `simulation.py`, and runs `git diff --exit-code docs/benchmark_results.json` to prevent benchmark drift.
 
 ---
 
@@ -186,4 +186,4 @@ Because equalizing Cluster N only requires shifting $\approx 5\%$ of `gate_n1` t
 
 ## 7. Conclusion
 
-SmartGate Al Madina demonstrates that combining lightweight near-field IoT telemetry with Little's Law queue estimation and Softmin probabilistic routing substantially improves stadium ingress efficiency without compromising crowd safety. Grounded in a fair printed-ticket baseline and paired stochastic evaluation, SmartGate cuts mean wait times by **$64.0\%$** and P95 tail waits by **$74.9\%$** for under one unit of additional walking effort, while enforcing seven automated fail-closed safety invariants.
+SmartGate Al Madina demonstrates that combining lightweight near-field IoT telemetry with Little's Law queue estimation and Softmin probabilistic routing substantially improves stadium ingress efficiency without compromising crowd safety. Grounded in a fair printed-ticket baseline and paired stochastic evaluation, SmartGate cuts mean wait times by $64.0\%$ and P95 tail waits by $74.9\%$ for under one unit of additional walking effort, while enforcing seven automated fail-closed safety invariants.
