@@ -27,12 +27,12 @@ SmartGate Al Madina addresses this problem by decoupling dynamic wayfinding from
 ## 2. System Requirements & Venue Spatial Abstraction
 
 ### 2.1 Engineering Requirements
-* **Decision Latency:** End-to-end routing queries (`GET /route`) must execute well below a $2.0\text{ s}$ operational budget.
+* **Decision Latency:** End-to-end routing queries (`GET /route`) must execute well below a $2.0\text{ s}$ operational budget (local FastAPI + SQLite WAL in-process routing executes in $< 5\text{ ms}$; full HTTP round-trip remains well under $50\text{ ms}$).
 * **Safety & Fail-Closed Behavior:** Optimization must never violate zone segregation or route wheelchair users to stairs. Gates with missing, stale ($> 30\text{ s}$), closed, or stalled telemetry must be excluded automatically.
 * **Anti-Herding Stability:** Routing recommendations must distribute traffic smoothly rather than oscillating $100\%$ of incoming fans between gates.
 
 ### 2.2 Stade Al Madina Zoning Model (`shared/venue_model.json`)
-To establish an auditable, single-source-of-truth spatial model grounded in the team's architectural zoning schematic (`docs/the stadium design.html`), Stade Al Madina is modeled as a `team_authored_abstraction` divided into two segregated clusters:
+To establish an auditable, single-source-of-truth spatial model grounded in the team's architectural zoning schematic (`docs/the stadium design.html`), Stade Al Madina is modeled as a `team_authored_abstraction`. While the full architectural schematic depicts four perimeter clusters (N, W, E, S), Clusters E and S are out of scope for this prototype; the executable model implements two segregated clusters:
 
 * **Cluster N (`Tribune Nord` — General Public):** Entry `entry_n` feeds three perimeter gates (`gate_n1`, `gate_n2`, `gate_n3`) serving general seating sections `section_101` (lower tier, rows $1\text{--}20$), `section_102` (upper tier, rows $21\text{--}40$), and `section_103` (upper tier, rows $41\text{--}60$).
 * **Cluster W (`Tribune Ouest` — VIP & Media):** Entry `entry_w` feeds `gate_w1` (`section_vip_1`, step-free) and `gate_w2` (`section_media_1`, $+4\text{ m}$ climb).
@@ -115,7 +115,7 @@ where $P_i = 0.4$ if the gate is `degraded` and $0.0$ otherwise. To prevent dete
 $$P(\text{gate } i) = \frac{\exp\big(-(C_i - C_{\min}) / \tau\big)}{\sum_{j \in \mathcal{G}_{\text{elig}}} \exp\big(-(C_j - C_{\min}) / \tau\big)}$$
 
 ### 4.3 Automated Verification & CI (`engine/test_safety.py`)
-Seven automated `pytest` invariants run on every push via GitHub Actions (`.github/workflows/safety.yml`), verifying cluster segregation, step-free wheelchair routing under extreme congestion, defense-in-depth against corrupted elevation flags, fail-safe `HOLD` alerts on gate closure, exclusion of unseen/stale gates, congestion diversion, and within-section row steering. CI also executes `simulation.py` and runs `git diff --exit-code docs/benchmark_results.json` to prevent benchmark drift.
+Seven automated `pytest` invariants run on every push via GitHub Actions (`.github/workflows/safety.yml`), verifying cluster segregation, step-free wheelchair routing under extreme congestion, defense-in-depth against corrupted elevation flags, fail-safe `HOLD` alerts on gate closure, exclusion of unseen/stale gates, congestion diversion, and within-section row steering. CI also smoke-imports `backend.server` and `edge.virtual_fleet`, re-executes `simulation.py`, and runs `git diff --exit-code docs/benchmark_results.json` to guarantee the dashboard snapshot never drifts from the simulation engine.
 
 ---
 
@@ -148,20 +148,20 @@ Inspecting per-gate assignments and peak queue depths on Seed 42 reveals the exa
 
 Because `gate_n1` has lower nominal throughput ($84\text{ vs. }90\text{ fans/min}$) and absorbs all wheelchair tickets, printed-ticket routing creates a $391\text{-person}$ queue on `gate_n1`. SmartGate redirects just $317$ general fans ($\approx 4.8\%$ of `N1` traffic) onto `gate_n2` and `gate_n3`, equalizing peak queues across all three gates at **$115\text{ people}$**.
 
-### 5.4 Demand Load Sweep & Operational Value Window
+### 5.4 Demand Load Sweep & Operational Value Window (Seed 42)
 
 | Cluster N Fans | Static Mean ($\text{s}$) | Dynamic Mean ($\text{s}$) | Wait Reduction | Static P95 ($\text{s}$) | Dynamic P95 ($\text{s}$) | Static CV | Dynamic CV | Dynamic Holds |
 | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | $6,000$ | $0.0$ | $0.0$ | $0.0\%$ | $0.0$ | $0.0$ | $\text{n/a}$ | $\text{n/a}$ | $0$ |
-| $12,000$ | $0.1$ | $0.1$ | $0.0\%$ | $0.0$ | $1.0$ | $1.213$ | $1.224$ | $0$ |
-| **$18,000$** | **$28.6$** | **$11.6$** | **$59.4\%$** | **$162.0$** | **$44.0$** | **$1.113$** | **$0.170$** | **$0$** |
-| $24,000$ | $224.8$ | $199.7$ | $11.2\%$ | $794.0$ | $696.0$ | $0.766$ | $0.453$ | $1,529$ |
-| $30,000$ | $578.5$ | $560.4$ | $3.1\%$ | $1,659.0$ | $1,580.0$ | $0.541$ | $0.308$ | $12,182$ |
+| $12,000$ | $0.1$ | $0.1$ | $0.0\%$ | $0.0$ | $0.0$ | $0.690$ | $0.892$ | $0$ |
+| **$18,000$** | **$28.6$** | **$11.6$** | **$59.4\%$** | **$230.0$** | **$67.0$** | **$1.260$** | **$0.170$** | **$0$** |
+| $24,000$ | $224.8$ | $199.7$ | $11.2\%$ | $1,036.0$ | $603.0$ | $0.749$ | $0.076$ | $1,529$ |
+| $30,000$ | $578.5$ | $560.4$ | $3.1\%$ | $1,996.0$ | $1,637.0$ | $0.559$ | $0.087$ | $12,182$ |
 
 This sweep defines SmartGate's **Operational Value Window ($15,000\text{--}22,000\text{ fans/cluster}$)**:
 * **Below $14,000$ fans:** Peak arrival rates remain well below Cluster N's $264\text{ fans/min}$ aggregate capacity, so queues do not form under either policy.
-* **Between $15,000$ and $22,000$ fans:** Localized bottlenecks develop on `gate_n1` while `gate_n2`/`gate_n3` retain spare capacity, allowing SmartGate to achieve $\approx 60\%\text{--}64\%$ mean wait reduction with zero concourse holds.
-* **Above $22,000$ fans:** All gates saturate beyond the $600\text{ s}$ safety threshold; SmartGate triggers protective concourse `HOLD` alerts ($1,529$ holds at $24\text{k}$; $12,182$ holds at $30\text{k}$) because routing redistributes slack but cannot create physical turnstile capacity.
+* **Between $15,000$ and $22,000$ fans:** Localized bottlenecks develop on `gate_n1` while `gate_n2`/`gate_n3` retain spare capacity, allowing SmartGate to achieve $\approx 60\%\text{--}64\%$ mean wait reduction and reduce queue imbalance CV from $1.260$ to $0.170$ with zero concourse holds.
+* **Above $22,000$ fans:** All gates saturate beyond the $600\text{ s}$ safety threshold; SmartGate keeps all three gates tightly balanced ($\text{CV} = 0.076\text{--}0.087$) while triggering protective concourse `HOLD` alerts ($1,529$ holds at $24\text{k}$; $12,182$ holds at $30\text{k}$) because routing redistributes slack but cannot create physical turnstile capacity.
 
 ### 5.5 Fan Compliance Sensitivity ($18,000$ Fans, Seed 42)
 
