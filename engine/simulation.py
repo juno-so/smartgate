@@ -43,6 +43,7 @@ def run_policy(mode: str, arrivals: list[dict], venue: dict, compliance: float =
     wait_times = []
     walk_efforts = []
     peak_queues = {gid: 0 for gid in n_gates}
+    assigned_counts = {gid: 0 for gid in n_gates}
     imbalance_samples = []
 
     idx = 0
@@ -85,7 +86,7 @@ def run_policy(mode: str, arrivals: list[dict], venue: dict, compliance: float =
 
             queues[chosen_gate].append(fan["arrival_s"])
             recent_assignments[chosen_gate].append(t)
-            # Record actual physical walk effort of the gate the fan actually used
+            assigned_counts[chosen_gate] += 1
             walk_efforts.append(n_gates[chosen_gate]["effective_weight_w"])
 
         for gid, g in n_gates.items():
@@ -116,6 +117,8 @@ def run_policy(mode: str, arrivals: list[dict], venue: dict, compliance: float =
         "Imbalance (CV)": round(float(np.mean(imbalance_samples)), 3) if imbalance_samples else None,
         "Mean Effort (w)": round(float(np.mean(walk_efforts)), 2),
         "Unserved": unserved,
+        "Gate Peaks": dict(peak_queues),
+        "Gate Assigned": dict(assigned_counts),
     }
 
 
@@ -140,17 +143,33 @@ if __name__ == "__main__":
     print(f"Peak queue reduction : {np.mean(peak_reds):.1f}% ± {np.std(peak_reds):.1f}%")
     print(f"Walk effort delta    : +{np.mean(effort_deltas):.2f} w ± {np.std(effort_deltas):.2f} w")
 
-    # Single-seed baseline table (seed=42) including degenerate greedy baseline
+    # 2. Policy Comparison Table & Per-Gate Equalization Mechanism (seed=42)
     trace_42 = generate_arrival_trace(total_fans=18000, duration_min=120, venue=venue, seed=42)
-    print("\n=== 2. POLICY COMPARISON TABLE (SEED=42, 18,000 FANS) ===")
-    print(pd.DataFrame([
-        run_policy("STATIC_GREEDY", trace_42, venue, seed=42),
-        run_policy("STATIC_PRINTED", trace_42, venue, seed=42),
-        run_policy("DYNAMIC", trace_42, venue, compliance=0.75, seed=42),
-    ]).to_string(index=False))
+    r_greedy_42 = run_policy("STATIC_GREEDY", trace_42, venue, seed=42)
+    r_fair_42 = run_policy("STATIC_PRINTED", trace_42, venue, seed=42)
+    r_dyn_42 = run_policy("DYNAMIC", trace_42, venue, compliance=0.75, seed=42)
 
-    # 3. Demand Load Sweep
-    print("\n=== 3. DEMAND LOAD SWEEP (FAIR PRINTED-TICKET VS. DYNAMIC, SEED=42) ===")
+    summary_cols = ["Policy", "Mean Wait (s)", "P95 Wait (s)", "Max Wait (s)", "Peak Queue", "Imbalance (CV)", "Mean Effort (w)", "Unserved"]
+    print("\n=== 2. POLICY COMPARISON TABLE (SEED=42, 18,000 FANS) ===")
+    print(pd.DataFrame([r_greedy_42, r_fair_42, r_dyn_42])[summary_cols].to_string(index=False))
+
+    print("\n=== 3. PER-GATE PEAK QUEUE EQUALIZATION MECHANISM (SEED=42, 18,000 FANS) ===")
+    n_gates_list = [g for g in venue["gates"] if g["cluster"] == "N"]
+    mech_rows = []
+    for g in n_gates_list:
+        gid = g["gate_id"]
+        mech_rows.append({
+            "Gate": gid,
+            "Capacity (/min)": g["lanes"] * g["nominal_rate_per_lane_min"],
+            "Printed Assigned": r_fair_42["Gate Assigned"][gid],
+            "Printed Peak Q": r_fair_42["Gate Peaks"][gid],
+            "Dynamic Assigned": r_dyn_42["Gate Assigned"][gid],
+            "Dynamic Peak Q": r_dyn_42["Gate Peaks"][gid],
+        })
+    print(pd.DataFrame(mech_rows).to_string(index=False))
+
+    # 4. Demand Load Sweep
+    print("\n=== 4. DEMAND LOAD SWEEP (FAIR PRINTED-TICKET VS. DYNAMIC, SEED=42) ===")
     sweep_rows = []
     for n_fans in (6000, 12000, 18000, 24000, 30000):
         tr = generate_arrival_trace(total_fans=n_fans, duration_min=120, venue=venue, seed=42)
@@ -169,11 +188,11 @@ if __name__ == "__main__":
             "Static Unserved": st_res["Unserved"],
             "Dynamic Unserved": dy_res["Unserved"],
         })
-    print(pd.DataFrame(sweep_rows).to_string(index=False))
+    print(pd.DataFrame(sweep_rows).fillna("n/a").to_string(index=False))
     print("Operational Value Window: 15k–22k fans/cluster. Below 14k, queues do not form; above 24k, all gates saturate.")
 
-    # 4. Compliance Sensitivity Sweep
-    print("\n=== 4. FAN COMPLIANCE SENSITIVITY (18,000 FANS, SEED=42) ===")
+    # 5. Compliance Sensitivity Sweep
+    print("\n=== 5. FAN COMPLIANCE SENSITIVITY (18,000 FANS, SEED=42) ===")
     comp_rows = []
     for p in (0.30, 0.50, 0.75, 1.00):
         dy_res = run_policy("DYNAMIC", trace_42, venue, compliance=p, seed=42)

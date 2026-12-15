@@ -11,7 +11,7 @@ def compute_gate_state(payload: dict, prev_state: dict | None, now_ts: int) -> d
         boot_id is not None
         and seq is not None
         and prev.get("last_boot_id") == boot_id
-        and int(seq) <= int(prev.get("last_seq", -1))
+        and int(seq) <= int(prev.get("last_seq") or -1)
     ):
         return prev  # Duplicate or out-of-order QoS 1 retransmission — ignore
 

@@ -13,7 +13,7 @@ class RouterConfig:
     delta_penalty: float = 0.05
     temperature: float = 0.18
     stale_after_s: int = 30
-    hard_max_wait_s: float = 1800.0
+    hard_max_wait_s: float = 600.0
     level_mismatch_w: float = 15.0
     row_effort_slope: float = 0.60
 

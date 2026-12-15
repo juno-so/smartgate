@@ -41,7 +41,7 @@ fi
 cleanup() {
     echo ""
     echo "[SHUTDOWN] Stopping backend, edge sensors, and local broker..."
-    kill $BACKEND_PID$EDGE_PID 2>/dev/null || true
+    kill $BACKEND_PID $EDGE_PID 2>/dev/null || true
     if [ "$STARTED_MOSQUITTO" -eq 1 ]; then
         kill $MOSQUITTO_PID 2>/dev/null || true
     fi

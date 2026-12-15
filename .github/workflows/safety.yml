@@ -1,0 +1,18 @@
+name: SmartGate Safety & Routing Invariants
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install engine dependencies
+        run: pip install -r engine/requirements.txt
+      - name: Run safety and routing tests
+        run: pytest engine/test_safety.py -v

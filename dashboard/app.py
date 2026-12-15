@@ -135,9 +135,20 @@ with col_fan:
         st.write(f"**Pair Walk Effort:** `{res['walk_effort_w']} w` — {res.get('walk_note', '')}")
         if "estimated_wait_seconds" in res:
             st.write(f"**Estimated Wait:** `{res['estimated_wait_seconds']} s`")
+        if "selection_probability" in res:
+            st.write(f"**Softmin Selection Prob:** `{res['selection_probability']:.1%}`")
         st.caption(f"Reason: {res['reason']}")
     else:
         st.error(f"**HOLD:** {res.get('reason', 'unknown error')}")
+
+    with st.expander("How It Works: 18,000-Fan Benchmark Mechanism", expanded=True):
+        st.caption("10-seed paired simulation (Cluster N, 75% compliance): Mean wait -64.0% ± 9.7% | P95 wait -74.9% ± 5.5% | Walk delta +0.84 w")
+        mech_table = pd.DataFrame([
+            {"Gate": "gate_n1", "Cap (/min)": 84, "Printed Assigned": 6614, "Printed Peak Q": 391, "Dynamic Assigned": 6297, "Dynamic Peak Q": 115},
+            {"Gate": "gate_n2", "Cap (/min)": 90, "Printed Assigned": 5737, "Printed Peak Q": 70,  "Dynamic Assigned": 5969, "Dynamic Peak Q": 115},
+            {"Gate": "gate_n3", "Cap (/min)": 90, "Printed Assigned": 5649, "Printed Peak Q": 43,  "Dynamic Assigned": 5734, "Dynamic Peak Q": 115},
+        ])
+        st.dataframe(mech_table, use_container_width=True, hide_index=True)
 
 with st.expander("Zoning & Segregation Schematic (docs/the stadium design.html)", expanded=True):
     html_file = ROOT / "docs" / "the stadium design.html"
