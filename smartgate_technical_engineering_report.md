@@ -46,7 +46,7 @@ To establish an auditable, single-source-of-truth spatial model grounded in the 
 | `gate_w2` | W | Tripod | No | $25$ | $4$ | $35.0$ | $5$ | $1 \times 30 = 30$ |
 
 ### 2.3 Biomechanical Effort & Row-Anchor Physics
-Climbing stadium stairs imposes substantially higher metabolic effort and slower crowd flow than flat concourse walking. At load time (`load_venue()`), each gate's base effort $w_g$ is derived dynamically from horizontal distance $d_g$, vertical elevation gain $h_g$, and a stair impedance multiplier $k = 2.5$:
+Climbing stadium stairs imposes substantially higher metabolic effort and slower crowd flow than flat concourse walking. At load time (`load_venue()`), each gate's base effort $w\sb{g}$ is derived dynamically from horizontal distance $d\sb{g}$, vertical elevation gain $h\sb{g}$, and a stair impedance multiplier $k = 2.5$:
 
 $$
 w_g = d_g + k \cdot h_g
@@ -85,7 +85,7 @@ SmartGate is structured as a four-tier closed-loop system orchestrated locally v
 * **Embedded Packet Reliability:** `PubSubClient` defaults to a $256\text{-byte}$ packet buffer, which silently drops $\approx 300\text{-byte}$ JSON payloads. Both `-DMQTT_MAX_PACKET_SIZE=1024` in `platformio.ini` and `client.setBufferSize(1024)` in `main.cpp` are configured, alongside explicit `client.publish()` return checks, NTP clock synchronization, and an MQTT Last Will and Testament (`{"status":"offline"}`).
 
 ### 3.2 Stateful Backend & Queue Estimation (`backend/`)
-* **QoS-1 Deduplication:** Each edge node generates a random `boot_id` on startup and increments a monotonic `seq` counter. `ingest_core.py` discards duplicate or out-of-order packets where `boot_id == last_boot_id` and $\text{seq} \le \text{seq}_{\text{last}}$.
+* **QoS-1 Deduplication:** Each edge node generates a random `boot_id` on startup and increments a monotonic `seq` counter. `ingest_core.py` discards duplicate or out-of-order packets where `boot_id == last_boot_id` and $\text{seq} \le \text{seq}\sb{\text{last}}$.
 * **EWMA Smoothing & Little's Law:** To suppress short-term arrival bursts without introducing excessive lag, queue occupancy $L$ and service throughput $\lambda$ (clamped to $[0, 120]\text{ fans/min}$) are smoothed with $\alpha = 0.35$:
 
 $$
@@ -98,7 +98,7 @@ $$
 \hat{W}_t = \frac{\hat{L}_t}{\hat{\lambda}_t} \times 60
 $$
 
-If $\hat{\lambda}_t < 1.0\text{ fan/min}$ while $\hat{L}_t > 0$, the gate is immediately marked `stalled` ($\hat{W}_t = 9999.0\text{ s}$) and removed from routing eligibility.
+If $\hat{\lambda}\sb{t} < 1.0\text{ fan/min}$ while $\hat{L}\sb{t} > 0$, the gate is immediately marked `stalled` ($\hat{W}\sb{t} = 9999.0\text{ s}$) and removed from routing eligibility.
 * **Concurrency & Preview Isolation (`server.py`):** SQLite operates in Write-Ahead Logging (`PRAGMA journal_mode=WAL;`) mode so the background MQTT ingestion thread and FastAPI endpoints never block each other. The `/route` endpoint supports `?dry_run=true`, allowing the live Streamlit Control Room to poll routing previews every $5\text{ s}$ without injecting phantom assignments into the database.
 
 ---
@@ -110,11 +110,21 @@ Before evaluating any optimization score, `route_dynamic()` enforces five non-ne
 1. **Cluster & Section Segregation:** Only gates belonging to the ticket's cluster and serving list are considered.
 2. **Step-Free Accessibility Guard:** When `accessible=True`, candidate gates must satisfy both `accessible == True` **and** `elevation_gain_m == 0.0` (defense-in-depth against metadata typos).
 3. **Operational Status Check:** Gates marked `closed` or `stalled` are excluded.
-4. **Fail-Closed Telemetry Freshness:** Gates with `last_seen <= 0` (never reported) or $(t_{\text{now}} - t_{\text{seen}}) > 30\text{ s}$ are excluded so spectators are never routed blind.
+4. **Fail-Closed Telemetry Freshness:** Gates with `last_seen <= 0` (never reported) or $(t\sb{\text{now}} - t\sb{\text{seen}}) > 30\text{ s}$ are excluded so spectators are never routed blind.
 5. **Hard Wait Ceiling:** Gates with $\hat{W}_t \ge 600.0\text{ s}$ ($10\text{ min}$) are excluded. If no safe gate remains, the engine returns `status="hold"` with `alert_ops=True`.
 
 ### 4.2 Multi-Objective Softmin Selection
-For all eligible candidate gates $i \in \mathcal{G}_{\text{elig}}$, expected wait time $\hat{W}_i$, pair-wise walk effort $E_i$, and 5-minute capacity utilization $U_i = A_{5\text{m},i} / (5 \cdot \text{cap}_i)$ (where $A_{5\text{m},i}$ denotes `assigned_last_5min`) are normalized to $[0, 1]$ via shift-invariant min-max scaling ($\tilde{x}_i$). The composite cost $C_i$ is:
+For every eligible candidate gate $i \in \mathcal{G}\sb{\text{elig}}$, three live operational metrics are normalized to $[0, 1]$ via shift-invariant min-max scaling ($\tilde{x}\sb{i}$):
+
+* **Expected Wait Time ($\hat{W}\sb{i}$):** Smoothed Little's Law queue delay in seconds.
+* **Pair-Wise Walk Effort ($E\sb{i}$):** Biomechanical walking, stair-climb, and row-anchor impedance.
+* **5-Minute Capacity Utilization ($U\sb{i}$):** Recent assignment load ratio defined as:
+
+$$
+U_i = \frac{\text{assigned}_{5\text{m},i}}{5 \cdot \text{cap}_i}
+$$
+
+The composite gate cost $C\sb{i}$ is computed as:
 
 $$
 C_i = 0.50\,\tilde{W}_i + 0.25\,\tilde{E}_i + 0.20\,\tilde{U}_i + 0.05\,P_i
