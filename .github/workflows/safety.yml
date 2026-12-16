@@ -17,6 +17,12 @@ jobs:
           pip install -r engine/requirements.txt -r edge/requirements.txt -r backend/requirements.txt
       - name: Run safety and routing invariants
         run: pytest engine/test_safety.py -v
+      - name: Run safety and routing invariants
+        run: pytest engine/test_safety.py -v
+      - name: Regenerate benchmark and check for drift
+        run: |
+          python engine/simulation.py
+          git diff --exit-code docs/benchmark_results.json
       - name: Smoke check backend and edge modules
         run: |
           python -c "import backend.server; import edge.virtual_fleet; print('Smoke imports OK')"

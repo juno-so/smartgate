@@ -206,6 +206,8 @@ if __name__ == "__main__":
             "Wait Reduction": f"{red:.1f}%",
             "Static P95 (s)": st_res["P95 Wait (s)"],
             "Dynamic P95 (s)": dy_res["P95 Wait (s)"],
+            "Static CV": st_res["Imbalance (CV)"],
+            "Dynamic CV": dy_res["Imbalance (CV)"],
             "Dynamic Holds": dy_res["Holds"],
             "Static Unserved": st_res["Unserved"],
             "Dynamic Unserved": dy_res["Unserved"],

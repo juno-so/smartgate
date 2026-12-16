@@ -16,4 +16,12 @@ Real-time IoT & cloud ingress routing prototype for **Stade Al Madina (Rabat)** 
 [Backend: FastAPI + EWMA + Little's Law + SQLite WAL]
        │  GET /state  &  GET /route (?dry_run=true)
        ▼
-[Routing Engine: Softmin + Safety Invariants]  ───►  [Control Room UI: Streamlit]
+[Routing Engine: Softmin + Safety Invariants]  ───►  [Control Room UI: Streamlit] 
+```
+## Quickstart
+
+```bash
+  ./script.sh                      # broker + backend + virtual fleet + dashboard
+  python engine/simulation.py      # regenerate docs/benchmark_results.json
+  python engine/bench_latency.py   # routing latency
+  pytest engine/test_safety.py -v  # 7 safety invariants
