@@ -27,7 +27,7 @@ SmartGate Al Madina addresses this problem by decoupling dynamic wayfinding from
 ## 2. System Requirements & Venue Spatial Abstraction
 
 ### 2.1 Engineering Requirements
-* **Decision Latency:** End-to-end routing queries (`GET /route`) must execute well below a $2.0\text{ s}$ operational budget (local FastAPI + SQLite WAL in-process routing executes in $< 5\text{ ms}$; full HTTP round-trip remains well under $50\text{ ms}$).
+* **Decision Latency:** End-to-end routing queries (`GET /route`) must execute well below a $2.0\text{ s}$ operational budget. Measured across $n = 5,000$ warm invocations via `engine/bench_latency.py`, in-process routing (`route_dynamic()`) executes in sub-millisecond time (mean $\approx 0.04\text{ ms}$, P50 $\approx 0.03\text{ ms}$, P95 $\approx 0.06\text{ ms}$; HTTP adds localhost transport overhead).
 * **Safety & Fail-Closed Behavior:** Optimization must never violate zone segregation or route wheelchair users to stairs. Gates with missing, stale ($> 30\text{ s}$), closed, or stalled telemetry must be excluded automatically.
 * **Anti-Herding Stability:** Routing recommendations must distribute traffic smoothly rather than oscillating $100\%$ of incoming fans between gates.
 
@@ -48,11 +48,15 @@ To establish an auditable, single-source-of-truth spatial model grounded in the 
 ### 2.3 Biomechanical Effort & Row-Anchor Physics
 Climbing stadium stairs imposes substantially higher metabolic effort and slower crowd flow than flat concourse walking. At load time (`load_venue()`), each gate's base effort $w_g$ is derived dynamically from horizontal distance $d_g$, vertical elevation gain $h_g$, and a stair impedance multiplier $k = 2.5$:
 
-$$w_g = d_g + k \cdot h_g$$
+$$
+w_g = d_g + k \cdot h_g
+$$
 
 For a specific spectator ticket $(s, r)$ in section $s$ and seat row $r$, the pair-wise effort $E(s, r, g)$ incorporates an internal tier-transition penalty ($15.0\text{ w}$ if the gate's tier level differs from the section's tier level) and a gate-anchored row proximity term ($\text{slope} = 0.60$):
 
-$$E(s, r, g) = w_g + \mathbb{I}(\text{level}_g \neq \text{level}_s)\cdot 15.0 + 0.60 \cdot |r - \text{anchor}_g|$$
+$$
+E(s, r, g) = w_g + \mathbb{I}(\text{level}_g \neq \text{level}_s)\cdot 15.0 + 0.60 \cdot \lvert r - \text{anchor}_g \rvert
+$$
 
 Anchoring `gate_n1`, `gate_n2`, and `gate_n3` to rows $10$, $30$, and $50$ respectively ensures that seat row numbers actively steer routing decisions rather than canceling out under shift-invariant normalization.
 
@@ -81,14 +85,18 @@ SmartGate is structured as a four-tier closed-loop system orchestrated locally v
 * **Embedded Packet Reliability:** `PubSubClient` defaults to a $256\text{-byte}$ packet buffer, which silently drops $\approx 300\text{-byte}$ JSON payloads. Both `-DMQTT_MAX_PACKET_SIZE=1024` in `platformio.ini` and `client.setBufferSize(1024)` in `main.cpp` are configured, alongside explicit `client.publish()` return checks, NTP clock synchronization, and an MQTT Last Will and Testament (`{"status":"offline"}`).
 
 ### 3.2 Stateful Backend & Queue Estimation (`backend/`)
-* **QoS-1 Deduplication:** Each edge node generates a random `boot_id` on startup and increments a monotonic `seq` counter. `ingest_core.py` discards duplicate or out-of-order packets where `boot_id == last_boot_id` and $\text{seq} \le \text{last\_seq}$.
+* **QoS-1 Deduplication:** Each edge node generates a random `boot_id` on startup and increments a monotonic `seq` counter. `ingest_core.py` discards duplicate or out-of-order packets where `boot_id == last_boot_id` and $\text{seq} \le \text{seq}_{\text{last}}$.
 * **EWMA Smoothing & Little's Law:** To suppress short-term arrival bursts without introducing excessive lag, queue occupancy $L$ and service throughput $\lambda$ (clamped to $[0, 120]\text{ fans/min}$) are smoothed with $\alpha = 0.35$:
 
-$$\hat{L}_t = \alpha L_{\text{raw}} + (1 - \alpha)\hat{L}_{t-1}, \qquad \hat{\lambda}_t = \alpha \lambda_{\text{raw}} + (1 - \alpha)\hat{\lambda}_{t-1}$$
+$$
+\hat{L}_t = \alpha L_{\text{raw}} + (1 - \alpha)\hat{L}_{t-1}, \qquad \hat{\lambda}_t = \alpha \lambda_{\text{raw}} + (1 - \alpha)\hat{\lambda}_{t-1}
+$$
 
 Expected wait time $\hat{W}_t$ (in seconds) is then computed via Little's Law:
 
-$$\hat{W}_t = \frac{\hat{L}_t}{\hat{\lambda}_t} \times 60$$
+$$
+\hat{W}_t = \frac{\hat{L}_t}{\hat{\lambda}_t} \times 60
+$$
 
 If $\hat{\lambda}_t < 1.0\text{ fan/min}$ while $\hat{L}_t > 0$, the gate is immediately marked `stalled` ($\hat{W}_t = 9999.0\text{ s}$) and removed from routing eligibility.
 * **Concurrency & Preview Isolation (`server.py`):** SQLite operates in Write-Ahead Logging (`PRAGMA journal_mode=WAL;`) mode so the background MQTT ingestion thread and FastAPI endpoints never block each other. The `/route` endpoint supports `?dry_run=true`, allowing the live Streamlit Control Room to poll routing previews every $5\text{ s}$ without injecting phantom assignments into the database.
@@ -106,13 +114,17 @@ Before evaluating any optimization score, `route_dynamic()` enforces five non-ne
 5. **Hard Wait Ceiling:** Gates with $\hat{W}_t \ge 600.0\text{ s}$ ($10\text{ min}$) are excluded. If no safe gate remains, the engine returns `status="hold"` with `alert_ops=True`.
 
 ### 4.2 Multi-Objective Softmin Selection
-For all eligible candidate gates $i \in \mathcal{G}_{\text{elig}}$, wait time $\hat{W}_i$, pair-wise walk effort $E_i$, and 5-minute capacity utilization $U_i = \text{assigned}_{5\text{m},i} / (5 \cdot \text{cap}_i)$ are normalized to $[0, 1]$ via shift-invariant min-max scaling ($\tilde{x}_i$). The composite cost $C_i$ is:
+For all eligible candidate gates $i \in \mathcal{G}_{\text{elig}}$, expected wait time $\hat{W}_i$, pair-wise walk effort $E_i$, and 5-minute capacity utilization $U_i = A_{5\text{m},i} / (5 \cdot \text{cap}_i)$ (where $A_{5\text{m},i}$ denotes `assigned_last_5min`) are normalized to $[0, 1]$ via shift-invariant min-max scaling ($\tilde{x}_i$). The composite cost $C_i$ is:
 
-$$C_i = 0.50\,\tilde{W}_i + 0.25\,\tilde{E}_i + 0.20\,\tilde{U}_i + 0.05\,P_i$$
+$$
+C_i = 0.50\,\tilde{W}_i + 0.25\,\tilde{E}_i + 0.20\,\tilde{U}_i + 0.05\,P_i
+$$
 
 where $P_i = 0.4$ if the gate is `degraded` and $0.0$ otherwise. To prevent deterministic herding oscillations, gate selection probabilities are sampled from a numerically stable (min-shifted) Softmin distribution with temperature $\tau = 0.18$:
 
-$$P(\text{gate } i) = \frac{\exp\big(-(C_i - C_{\min}) / \tau\big)}{\sum_{j \in \mathcal{G}_{\text{elig}}} \exp\big(-(C_j - C_{\min}) / \tau\big)}$$
+$$
+P(\text{gate } i) = \frac{\exp\big(-(C_i - C_{\min}) / \tau\big)}{\sum_{j \in \mathcal{G}_{\text{elig}}} \exp\big(-(C_j - C_{\min}) / \tau\big)}
+$$
 
 ### 4.3 Automated Verification & CI (`engine/test_safety.py`)
 Seven automated `pytest` invariants run on every push via GitHub Actions (`.github/workflows/safety.yml`), verifying cluster segregation, step-free wheelchair routing under extreme congestion, defense-in-depth against corrupted elevation flags, fail-safe `HOLD` alerts on gate closure, exclusion of unseen/stale gates, congestion diversion, and within-section row steering. CI also smoke-imports `backend.server` and `edge.virtual_fleet`, re-executes `simulation.py`, and runs `git diff --exit-code docs/benchmark_results.json` to prevent benchmark drift.
